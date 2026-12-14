@@ -26,6 +26,10 @@ func main() {
 	defer pool.Close()
 	log.Println("connected to PostgreSQL")
 
+	if err := database.Migrate(context.Background(), pool); err != nil {
+		log.Fatalf("migrate: %v", err)
+	}
+
 	app := fiber.New(fiber.Config{AppName: "Order & Stock API"})
 	app.Use(recover.New()) // turn panics into 500 responses instead of crashing
 	app.Use(logger.New())  // log every request
