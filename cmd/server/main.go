@@ -11,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/jackc/pgx/v5"
 
 	"check-go-fiber/internal/config"
 	"check-go-fiber/internal/database"
@@ -40,6 +41,15 @@ func main() {
 	userHandler := handler.NewUserHandler(service.NewUserService(userRepo))
 	productHandler := handler.NewProductHandler(service.NewProductService(productRepo))
 
+	// Orders run inside a transaction: BeginFunc commits if fn returns nil
+	// and rolls back if it returns an error (or panics).
+	orderTx := func(ctx context.Context, fn func(service.OrderStore) error) error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			return fn(repository.NewOrderRepository(tx))
+		})
+	}
+	orderHandler := handler.NewOrderHandler(service.NewOrderService(orderTx))
+
 	app := fiber.New(fiber.Config{
 		AppName:      "Order & Stock API",
 		ErrorHandler: handler.ErrorHandler, // one JSON error format for every error
@@ -56,7 +66,7 @@ func main() {
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 
-	handler.RegisterRoutes(app, userHandler, productHandler)
+	handler.RegisterRoutes(app, userHandler, productHandler, orderHandler)
 
 	// Start the server in the background and wait for Ctrl+C,
 	// then shut down gracefully (finish in-flight requests).

@@ -5,10 +5,10 @@ package apperror
 import "net/http"
 
 type Error struct {
-	Status  int               `json:"-"`
-	Code    string            `json:"code"`
-	Message string            `json:"message"`
-	Details map[string]string `json:"details,omitempty"` // per-field validation errors
+	Status  int    `json:"-"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"` // e.g. per-field errors or stock shortages
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }

@@ -3,7 +3,7 @@ package handler
 import "github.com/gofiber/fiber/v2"
 
 // RegisterRoutes lists every API endpoint in one place.
-func RegisterRoutes(app *fiber.App, users *UserHandler, products *ProductHandler) {
+func RegisterRoutes(app *fiber.App, users *UserHandler, products *ProductHandler, orders *OrderHandler) {
 	api := app.Group("/api")
 
 	api.Get("/users", users.List)
@@ -13,4 +13,6 @@ func RegisterRoutes(app *fiber.App, users *UserHandler, products *ProductHandler
 	api.Get("/products/:id", products.Get)
 	api.Put("/products/:id", products.Update)
 	api.Patch("/products/:id/stock", products.AdjustStock)
+
+	api.Post("/orders", orders.Create)
 }
