@@ -14,6 +14,9 @@ import (
 
 	"check-go-fiber/internal/config"
 	"check-go-fiber/internal/database"
+	"check-go-fiber/internal/handler"
+	"check-go-fiber/internal/repository"
+	"check-go-fiber/internal/service"
 )
 
 func main() {
@@ -30,7 +33,17 @@ func main() {
 		log.Fatalf("migrate: %v", err)
 	}
 
-	app := fiber.New(fiber.Config{AppName: "Order & Stock API"})
+	// Wire the layers: repository (SQL) → service (rules) → handler (HTTP).
+	userRepo := repository.NewUserRepository(pool)
+	productRepo := repository.NewProductRepository(pool)
+
+	userHandler := handler.NewUserHandler(service.NewUserService(userRepo))
+	productHandler := handler.NewProductHandler(service.NewProductService(productRepo))
+
+	app := fiber.New(fiber.Config{
+		AppName:      "Order & Stock API",
+		ErrorHandler: handler.ErrorHandler, // one JSON error format for every error
+	})
 	app.Use(recover.New()) // turn panics into 500 responses instead of crashing
 	app.Use(logger.New())  // log every request
 	app.Use(cors.New())    // allow a frontend on another port to call the API
@@ -42,6 +55,8 @@ func main() {
 		}
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
+
+	handler.RegisterRoutes(app, userHandler, productHandler)
 
 	// Start the server in the background and wait for Ctrl+C,
 	// then shut down gracefully (finish in-flight requests).
