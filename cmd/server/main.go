@@ -48,7 +48,8 @@ func main() {
 			return fn(repository.NewOrderRepository(tx))
 		})
 	}
-	orderHandler := handler.NewOrderHandler(service.NewOrderService(orderTx))
+	orderReader := repository.NewOrderRepository(pool) // reads need no transaction
+	orderHandler := handler.NewOrderHandler(service.NewOrderService(orderTx, orderReader))
 
 	app := fiber.New(fiber.Config{
 		AppName:      "Order & Stock API",

@@ -27,6 +27,16 @@ type OrderStore interface {
 	CreateOrder(ctx context.Context, userID, totalAmount int64) (int64, error)
 	CreateOrderItem(ctx context.Context, orderID int64, item model.OrderItem) error
 	GetByID(ctx context.Context, id int64) (model.Order, error)
+	OrderExists(ctx context.Context, id int64) (bool, error)
+	MarkCancelled(ctx context.Context, id int64) (bool, error)
+	LockOrderProducts(ctx context.Context, orderID int64) error
+	RestoreStock(ctx context.Context, orderID int64) error
+}
+
+// OrderReader serves read-only queries that need no transaction.
+type OrderReader interface {
+	List(ctx context.Context, f repository.OrderFilter) ([]model.Order, error)
+	GetByID(ctx context.Context, id int64) (model.Order, error)
 }
 
 // TxFunc runs fn inside one database transaction, giving it an OrderStore
@@ -52,12 +62,92 @@ type StockShortage struct {
 	Available   int    `json:"available"`
 }
 
-type OrderService struct {
-	inTx TxFunc
+// ListOrdersInput holds the optional filters from the query string.
+type ListOrdersInput struct {
+	UserID *int64
+	Status string
 }
 
-func NewOrderService(inTx TxFunc) *OrderService {
-	return &OrderService{inTx: inTx}
+type OrderService struct {
+	inTx   TxFunc
+	reader OrderReader
+}
+
+func NewOrderService(inTx TxFunc, reader OrderReader) *OrderService {
+	return &OrderService{inTx: inTx, reader: reader}
+}
+
+func (s *OrderService) List(ctx context.Context, in ListOrdersInput) ([]model.Order, error) {
+	var f repository.OrderFilter
+	if in.UserID != nil {
+		if *in.UserID <= 0 {
+			return nil, apperror.Validation(map[string]string{"user_id": "must be a positive integer"})
+		}
+		f.UserID = in.UserID
+	}
+	if in.Status != "" {
+		status := strings.ToUpper(in.Status)
+		if status != model.OrderStatusCompleted && status != model.OrderStatusCancelled {
+			return nil, apperror.Validation(map[string]string{"status": "must be COMPLETED or CANCELLED"})
+		}
+		f.Status = &status
+	}
+	return s.reader.List(ctx, f)
+}
+
+func (s *OrderService) Get(ctx context.Context, id int64) (model.Order, error) {
+	order, err := s.reader.GetByID(ctx, id)
+	return order, orderError(id, err)
+}
+
+// Cancel cancels an active order and returns its stock, in one transaction.
+// Cancelling an already-cancelled order returns ORDER_ALREADY_CANCELLED and
+// changes nothing, so stock can never be returned twice.
+func (s *OrderService) Cancel(ctx context.Context, id int64) (model.Order, error) {
+	var order model.Order
+	err := s.inTx(ctx, func(store OrderStore) error {
+		// 1. Flip the status. Only one request can ever succeed here.
+		cancelled, err := store.MarkCancelled(ctx, id)
+		if err != nil {
+			return err
+		}
+
+		// 2. Nothing flipped: tell the client why, and touch no stock.
+		if !cancelled {
+			exists, err := store.OrderExists(ctx, id)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return orderNotFound(id)
+			}
+			return apperror.Conflict("ORDER_ALREADY_CANCELLED",
+				fmt.Sprintf("order %d is already cancelled", id))
+		}
+
+		// 3. Return the stock, locking products in id order (no deadlocks).
+		if err := store.LockOrderProducts(ctx, id); err != nil {
+			return err
+		}
+		if err := store.RestoreStock(ctx, id); err != nil {
+			return err
+		}
+
+		order, err = store.GetByID(ctx, id)
+		return err
+	})
+	return order, err
+}
+
+func orderNotFound(id int64) error {
+	return apperror.NotFound("ORDER_NOT_FOUND", fmt.Sprintf("order %d not found", id))
+}
+
+func orderError(id int64, err error) error {
+	if errors.Is(err, repository.ErrNotFound) {
+		return orderNotFound(id)
+	}
+	return err
 }
 
 // Create places an order. Either the whole order succeeds (stock deducted

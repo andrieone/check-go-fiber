@@ -99,7 +99,72 @@ func (r *OrderRepository) GetByID(ctx context.Context, id int64) (model.Order, e
 	return order, err
 }
 
-// orderSelect is shared by GetByID and (in the next step) List.
+// OrderFilter narrows List; nil fields mean "no filter".
+type OrderFilter struct {
+	UserID *int64
+	Status *string
+}
+
+// List returns orders newest first, without items (use GetByID for those).
+func (r *OrderRepository) List(ctx context.Context, f OrderFilter) ([]model.Order, error) {
+	rows, err := r.db.Query(ctx, orderSelect+`
+		WHERE ($1::bigint IS NULL OR o.user_id = $1)
+		  AND ($2::text   IS NULL OR o.status  = $2)
+		ORDER BY o.created_at DESC, o.id DESC`, f.UserID, f.Status)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[model.Order])
+}
+
+func (r *OrderRepository) OrderExists(ctx context.Context, id int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM orders WHERE id = $1)`, id).Scan(&exists)
+	return exists, err
+}
+
+// MarkCancelled flips a COMPLETED order to CANCELLED and reports whether it
+// did. This conditional UPDATE is what makes cancellation idempotent:
+//
+//   - the UPDATE locks the order row, so concurrent cancels run one at a time;
+//   - after the first commits, the others re-check "status = 'COMPLETED'",
+//     no longer match, and affect 0 rows, so they never return stock.
+func (r *OrderRepository) MarkCancelled(ctx context.Context, id int64) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE orders
+		SET status = $2, cancelled_at = now()
+		WHERE id = $1 AND status = $3`,
+		id, model.OrderStatusCancelled, model.OrderStatusCompleted)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// LockOrderProducts locks the products of an order in id order, the same
+// order CreateOrder uses, so a cancel and a new order can never deadlock.
+func (r *OrderRepository) LockOrderProducts(ctx context.Context, orderID int64) error {
+	_, err := r.db.Exec(ctx, `
+		SELECT p.id
+		FROM products p
+		JOIN order_items oi ON oi.product_id = p.id
+		WHERE oi.order_id = $1
+		ORDER BY p.id
+		FOR UPDATE OF p`, orderID)
+	return err
+}
+
+// RestoreStock adds every item's quantity of the order back to its product.
+func (r *OrderRepository) RestoreStock(ctx context.Context, orderID int64) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE products p
+		SET stock = p.stock + oi.quantity, updated_at = now()
+		FROM order_items oi
+		WHERE oi.order_id = $1 AND p.id = oi.product_id`, orderID)
+	return translate(err)
+}
+
+// orderSelect is shared by GetByID and List.
 const orderSelect = `
 	SELECT o.id, o.user_id, u.name AS user_name, o.status, o.total_amount,
 	       (SELECT COALESCE(SUM(oi.quantity), 0)::int

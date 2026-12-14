@@ -14,5 +14,8 @@ func RegisterRoutes(app *fiber.App, users *UserHandler, products *ProductHandler
 	api.Put("/products/:id", products.Update)
 	api.Patch("/products/:id/stock", products.AdjustStock)
 
+	api.Get("/orders", orders.List)
 	api.Post("/orders", orders.Create)
+	api.Get("/orders/:id", orders.Get)
+	api.Post("/orders/:id/cancel", orders.Cancel)
 }
